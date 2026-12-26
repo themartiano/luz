@@ -34,15 +34,13 @@ class	Mesh : public Hittable
 		bool			sampleSurfaceElement(std::size_t index, Vector3& position, Vector3& normal) const;
 
 	private:
-		struct	PackedBVHNode
+		struct alignas(64)	PackedBVHNode
 		{
 			AABB		boundingBox;
-			std::size_t	left = 0;
-			std::size_t	right = 0;
-			std::size_t	start = 0;
-			std::size_t	count = 0;
-			bool		isLeaf = false;
+			std::size_t	rightOrStart = 0;
+			std::size_t	leafCount = 0;
 		};
+		static_assert(sizeof(PackedBVHNode) == 64, "PackedBVHNode should fit in one 64-byte cache line.");
 
 		void	_setPackedTriangles(std::vector<Triangle> triangles);
 		bool	_trySetPackedTriangles(const std::vector<std::shared_ptr<Hittable>>& triangles);
@@ -57,6 +55,7 @@ class	Mesh : public Hittable
 		BVHNode	_legacyBVH;
 		std::vector<std::shared_ptr<Hittable>>	_legacyTriangles;
 		std::vector<Triangle>	_triangles;
+		std::vector<Triangle>	_bvhTriangles;
 		std::vector<AABB>	_triangleBoundingBoxes;
 		std::vector<Vector3>	_triangleCentroids;
 		std::vector<std::size_t>	_triangleIndices;
