@@ -35,9 +35,13 @@ namespace
 
 	struct	Bin
 	{
-		AABB		boundingBox;
+		double		minX = std::numeric_limits<double>::infinity();
+		double		minY = std::numeric_limits<double>::infinity();
+		double		minZ = std::numeric_limits<double>::infinity();
+		double		maxX = -std::numeric_limits<double>::infinity();
+		double		maxY = -std::numeric_limits<double>::infinity();
+		double		maxZ = -std::numeric_limits<double>::infinity();
 		std::size_t	count = 0;
-		bool		hasBox = false;
 	};
 
 	double	boxMinimumAxis(const AABB& box, int axis)
@@ -50,78 +54,137 @@ namespace
 		return ((box.getMinimum() + box.getMaximum()) / 2.0);
 	}
 
-	AABB	mergeBoxes(const AABB& first, const AABB& second)
+	inline void	addBoxToBin(Bin& bin, const AABB& box)
 	{
-		return (AABB(
-			Vector3(
-				std::min(first.getMinimum().getX(), second.getMinimum().getX()),
-				std::min(first.getMinimum().getY(), second.getMinimum().getY()),
-				std::min(first.getMinimum().getZ(), second.getMinimum().getZ())
-			),
-			Vector3(
-				std::max(first.getMaximum().getX(), second.getMaximum().getX()),
-				std::max(first.getMaximum().getY(), second.getMaximum().getY()),
-				std::max(first.getMaximum().getZ(), second.getMaximum().getZ())
-			)
-		));
-	}
+		const Vector3& bMin = box.getMinimum();
+		const Vector3& bMax = box.getMaximum();
 
-	void	addBoxToBin(Bin& bin, const AABB& box)
-	{
-		bin.boundingBox = bin.hasBox ? mergeBoxes(bin.boundingBox, box) : box;
+		bin.minX = std::min(bin.minX, bMin.getX());
+		bin.minY = std::min(bin.minY, bMin.getY());
+		bin.minZ = std::min(bin.minZ, bMin.getZ());
+		bin.maxX = std::max(bin.maxX, bMax.getX());
+		bin.maxY = std::max(bin.maxY, bMax.getY());
+		bin.maxZ = std::max(bin.maxZ, bMax.getZ());
 		bin.count++;
-		bin.hasBox = true;
 	}
 
-	void	mergeBin(Bin& target, const Bin& source)
+	inline void	mergeBin(Bin& target, const Bin& source)
 	{
-		if (!source.hasBox)
+		if (source.count == 0)
 		{
 			return;
 		}
-		target.boundingBox = target.hasBox
-			? mergeBoxes(target.boundingBox, source.boundingBox)
-			: source.boundingBox;
+		target.minX = std::min(target.minX, source.minX);
+		target.minY = std::min(target.minY, source.minY);
+		target.minZ = std::min(target.minZ, source.minZ);
+		target.maxX = std::max(target.maxX, source.maxX);
+		target.maxY = std::max(target.maxY, source.maxY);
+		target.maxZ = std::max(target.maxZ, source.maxZ);
 		target.count += source.count;
-		target.hasBox = true;
 	}
 
-	double	boxSurfaceArea(const AABB& box)
+	inline double	binSurfaceArea(const Bin& bin)
 	{
-		const Vector3 extent = box.getMaximum() - box.getMinimum();
-		const double x = std::max(0.0, extent.getX());
-		const double y = std::max(0.0, extent.getY());
-		const double z = std::max(0.0, extent.getZ());
+		const double x = std::max(0.0, bin.maxX - bin.minX);
+		const double y = std::max(0.0, bin.maxY - bin.minY);
+		const double z = std::max(0.0, bin.maxZ - bin.minZ);
 
 		return (2.0 * ((x * y) + (x * z) + (y * z)));
 	}
 
-	bool	boxHitDistance(const AABB& box, Ray& ray, double tMax, double& tNear)
+	struct	RaySlab
+	{
+		double	ox;
+		double	oy;
+		double	oz;
+		double	ix;
+		double	iy;
+		double	iz;
+		bool	negX;
+		bool	negY;
+		bool	negZ;
+		bool	hasZeroAxis;
+		bool	zeroDirection;
+	};
+
+	inline RaySlab	makeRaySlab(const Ray& ray)
+	{
+		const Vector3& origin = ray.getOrigin();
+		const Vector3& direction = ray.getDirection();
+		const Vector3& inverseDirection = ray.getInverseDirection();
+		const double ix = inverseDirection.getX();
+		const double iy = inverseDirection.getY();
+		const double iz = inverseDirection.getZ();
+
+		return (RaySlab{
+			origin.getX(),
+			origin.getY(),
+			origin.getZ(),
+			ix,
+			iy,
+			iz,
+			ix < 0.0,
+			iy < 0.0,
+			iz < 0.0,
+			(ix == 0.0 || iy == 0.0 || iz == 0.0),
+			(direction.getX() == 0.0 && direction.getY() == 0.0 && direction.getZ() == 0.0)
+		});
+	}
+
+	inline bool	boxHitDistanceNonZero(const AABB& box, const RaySlab& slab, double tMax, double& tNear)
+	{
+		const Vector3& minimum = box.getMinimum();
+		const Vector3& maximum = box.getMaximum();
+		const double x0 = slab.negX ? maximum.getX() : minimum.getX();
+		const double x1 = slab.negX ? minimum.getX() : maximum.getX();
+		const double y0 = slab.negY ? maximum.getY() : minimum.getY();
+		const double y1 = slab.negY ? minimum.getY() : maximum.getY();
+		const double z0 = slab.negZ ? maximum.getZ() : minimum.getZ();
+		const double z1 = slab.negZ ? minimum.getZ() : maximum.getZ();
+
+		const double tx0 = (x0 - slab.ox) * slab.ix;
+		const double tx1 = (x1 - slab.ox) * slab.ix;
+		const double ty0 = (y0 - slab.oy) * slab.iy;
+		const double ty1 = (y1 - slab.oy) * slab.iy;
+		const double tz0 = (z0 - slab.oz) * slab.iz;
+		const double tz1 = (z1 - slab.oz) * slab.iz;
+
+		double tMin = T_MIN;
+		tMin = tx0 > tMin ? tx0 : tMin;
+		tMax = tx1 < tMax ? tx1 : tMax;
+		tMin = ty0 > tMin ? ty0 : tMin;
+		tMax = ty1 < tMax ? ty1 : tMax;
+		tMin = tz0 > tMin ? tz0 : tMin;
+		tMax = tz1 < tMax ? tz1 : tMax;
+		if (tMax <= tMin)
+		{
+			return (false);
+		}
+		tNear = tMin;
+		return (true);
+	}
+
+	inline bool	boxHitDistanceWithZero(const AABB& box, const RaySlab& slab, double tMax, double& tNear)
 	{
 		double tMin = T_MIN;
 		const Vector3& minimum = box.getMinimum();
 		const Vector3& maximum = box.getMaximum();
-		const Vector3& origin = ray.getOrigin();
-		const Vector3& direction = ray.getDirection();
-		const Vector3& inverseDirection = ray.getInverseDirection();
+		const double orig[3] = {slab.ox, slab.oy, slab.oz};
+		const double inv[3] = {slab.ix, slab.iy, slab.iz};
 
-		if (direction[0] == 0.0 && direction[1] == 0.0 && direction[2] == 0.0)
-		{
-			return (false);
-		}
 		for (int axis = 0; axis < 3; axis++)
 		{
-			const double invD = inverseDirection[axis];
+			const double invD = inv[axis];
 			if (invD == 0.0)
 			{
-				if (origin[axis] < minimum[axis] || origin[axis] > maximum[axis])
+				if (orig[axis] < minimum[axis] || orig[axis] > maximum[axis])
 				{
 					return (false);
 				}
 				continue;
 			}
-			double t0 = (minimum[axis] - origin[axis]) * invD;
-			double t1 = (maximum[axis] - origin[axis]) * invD;
+			double t0 = (minimum[axis] - orig[axis]) * invD;
+			double t1 = (maximum[axis] - orig[axis]) * invD;
 			if (invD < 0.0)
 			{
 				std::swap(t0, t1);
@@ -139,6 +202,15 @@ namespace
 		return (true);
 	}
 
+	inline bool	boxHitDistance(const AABB& box, const RaySlab& slab, double tMax, double& tNear)
+	{
+		if (!slab.hasZeroAxis)
+		{
+			return (boxHitDistanceNonZero(box, slab, tMax, tNear));
+		}
+		return (boxHitDistanceWithZero(box, slab, tMax, tNear));
+	}
+
 	AABB	boundingBoxForRange(
 		const std::vector<AABB>& boxes,
 		const std::vector<std::size_t>& indices,
@@ -146,18 +218,33 @@ namespace
 		std::size_t end
 	)
 	{
-		AABB result;
-		bool hasBox = false;
+		if (start >= end)
+		{
+			return (AABB());
+		}
+
+		double minX = std::numeric_limits<double>::infinity();
+		double minY = std::numeric_limits<double>::infinity();
+		double minZ = std::numeric_limits<double>::infinity();
+		double maxX = -std::numeric_limits<double>::infinity();
+		double maxY = -std::numeric_limits<double>::infinity();
+		double maxZ = -std::numeric_limits<double>::infinity();
 
 		for (std::size_t i = start; i < end; i++)
 		{
 			const AABB& box = boxes[indices[i]];
+			const Vector3& bMin = box.getMinimum();
+			const Vector3& bMax = box.getMaximum();
 
-			result = hasBox ? mergeBoxes(result, box) : box;
-			hasBox = true;
+			minX = std::min(minX, bMin.getX());
+			minY = std::min(minY, bMin.getY());
+			minZ = std::min(minZ, bMin.getZ());
+			maxX = std::max(maxX, bMax.getX());
+			maxY = std::max(maxY, bMax.getY());
+			maxZ = std::max(maxZ, bMax.getZ());
 		}
 
-		return (result);
+		return (AABB(Vector3(minX, minY, minZ), Vector3(maxX, maxY, maxZ)));
 	}
 
 	int	largestExtentAxis(const AABB& box)
@@ -227,33 +314,75 @@ namespace
 		BinnedSplit bestSplit;
 		double bestCost = std::numeric_limits<double>::infinity();
 
+		double centroidMin[3] = {
+			std::numeric_limits<double>::infinity(),
+			std::numeric_limits<double>::infinity(),
+			std::numeric_limits<double>::infinity()
+		};
+		double centroidMax[3] = {
+			-std::numeric_limits<double>::infinity(),
+			-std::numeric_limits<double>::infinity(),
+			-std::numeric_limits<double>::infinity()
+		};
+		for (std::size_t i = start; i < end; i++)
+		{
+			const Vector3& c = centroids[indices[i]];
+			centroidMin[0] = std::min(centroidMin[0], c.getX());
+			centroidMax[0] = std::max(centroidMax[0], c.getX());
+			centroidMin[1] = std::min(centroidMin[1], c.getY());
+			centroidMax[1] = std::max(centroidMax[1], c.getY());
+			centroidMin[2] = std::min(centroidMin[2], c.getZ());
+			centroidMax[2] = std::max(centroidMax[2], c.getZ());
+		}
+
+		bool axisValid[3] = {false, false, false};
+		double binScale[3] = {0.0, 0.0, 0.0};
 		for (int axis = 0; axis < 3; axis++)
 		{
-			double centroidMin = std::numeric_limits<double>::infinity();
-			double centroidMax = -std::numeric_limits<double>::infinity();
-
-			for (std::size_t i = start; i < end; i++)
+			const double centroidExtent = centroidMax[axis] - centroidMin[axis];
+			if (centroidExtent > MESH_BVH_CENTROID_EPSILON)
 			{
-				const double centroid = centroids[indices[i]][axis];
-				centroidMin = std::min(centroidMin, centroid);
-				centroidMax = std::max(centroidMax, centroid);
+				axisValid[axis] = true;
+				binScale[axis] = static_cast<double>(MESH_BVH_SAH_BINS) / centroidExtent;
 			}
-			const double centroidExtent = centroidMax - centroidMin;
-			if (centroidExtent <= MESH_BVH_CENTROID_EPSILON)
+		}
+		if (!axisValid[0] && !axisValid[1] && !axisValid[2])
+		{
+			return (bestSplit);
+		}
+
+		std::array<std::array<Bin, MESH_BVH_SAH_BINS>, 3> axisBins;
+		for (std::size_t i = start; i < end; i++)
+		{
+			const std::size_t triangleIndex = indices[i];
+			const Vector3& c = centroids[triangleIndex];
+			const AABB& box = boxes[triangleIndex];
+
+			if (axisValid[0])
+			{
+				const std::size_t bin = binForCentroid(c.getX(), centroidMin[0], binScale[0]);
+				addBoxToBin(axisBins[0][bin], box);
+			}
+			if (axisValid[1])
+			{
+				const std::size_t bin = binForCentroid(c.getY(), centroidMin[1], binScale[1]);
+				addBoxToBin(axisBins[1][bin], box);
+			}
+			if (axisValid[2])
+			{
+				const std::size_t bin = binForCentroid(c.getZ(), centroidMin[2], binScale[2]);
+				addBoxToBin(axisBins[2][bin], box);
+			}
+		}
+
+		for (int axis = 0; axis < 3; axis++)
+		{
+			if (!axisValid[axis])
 			{
 				continue;
 			}
 
-			const double binScale = static_cast<double>(MESH_BVH_SAH_BINS) / centroidExtent;
-			std::array<Bin, MESH_BVH_SAH_BINS> bins;
-			for (std::size_t i = start; i < end; i++)
-			{
-				const std::size_t triangleIndex = indices[i];
-				const std::size_t bin = binForCentroid(centroids[triangleIndex][axis], centroidMin, binScale);
-
-				addBoxToBin(bins[bin], boxes[triangleIndex]);
-			}
-
+			const auto& bins = axisBins[axis];
 			std::array<Bin, MESH_BVH_SAH_BINS> leftBins;
 			std::array<Bin, MESH_BVH_SAH_BINS> rightBins;
 			Bin runningLeft;
@@ -278,9 +407,7 @@ namespace
 				const Bin& right = rightBins[splitBin + 1];
 
 				if (
-					!left.hasBox
-					|| !right.hasBox
-					|| left.count < minimumSideCount
+					left.count < minimumSideCount
 					|| right.count < minimumSideCount
 				)
 				{
@@ -288,16 +415,16 @@ namespace
 				}
 
 				const double cost =
-					(boxSurfaceArea(left.boundingBox) * static_cast<double>(left.count))
-					+ (boxSurfaceArea(right.boundingBox) * static_cast<double>(right.count));
+					(binSurfaceArea(left) * static_cast<double>(left.count))
+					+ (binSurfaceArea(right) * static_cast<double>(right.count));
 				if (cost < bestCost)
 				{
 					bestCost = cost;
 					bestSplit.found = true;
 					bestSplit.axis = axis;
 					bestSplit.splitBin = splitBin;
-					bestSplit.centroidMin = centroidMin;
-					bestSplit.binScale = binScale;
+					bestSplit.centroidMin = centroidMin[axis];
+					bestSplit.binScale = binScale[axis];
 				}
 			}
 		}
@@ -360,6 +487,7 @@ Mesh::Mesh(Vector3 position, std::shared_ptr<Material> material, std::vector<Tri
 void	Mesh::_setPackedTriangles(std::vector<Triangle> triangles)
 {
 	this->_legacyTriangles.clear();
+	this->_bvhTriangles.clear();
 	this->_triangleBoundingBoxes.clear();
 	this->_triangleCentroids.clear();
 	this->_triangleIndices.clear();
@@ -432,8 +560,15 @@ void	Mesh::_buildPackedBVH(void)
 
 	this->_packedBVHNodes.reserve(packedBVHNodeReserve(this->_triangles.size()));
 	this->_buildPackedBVHNode(0, this->_triangleIndices.size());
+	this->_bvhTriangles.clear();
+	this->_bvhTriangles.reserve(this->_triangleIndices.size());
+	for (std::size_t triangleIndex : this->_triangleIndices)
+	{
+		this->_bvhTriangles.push_back(this->_triangles[triangleIndex]);
+	}
 	std::vector<AABB>().swap(this->_triangleBoundingBoxes);
 	std::vector<Vector3>().swap(this->_triangleCentroids);
+	std::vector<std::size_t>().swap(this->_triangleIndices);
 	this->_packedBVHNodes.shrink_to_fit();
 }
 
@@ -457,9 +592,8 @@ std::size_t	Mesh::_buildPackedBVHNode(std::size_t start, std::size_t end)
 
 	if (triangleCount <= MESH_BVH_LEAF_SIZE)
 	{
-		this->_packedBVHNodes[nodeIndex].start = start;
-		this->_packedBVHNodes[nodeIndex].count = triangleCount;
-		this->_packedBVHNodes[nodeIndex].isLeaf = true;
+		this->_packedBVHNodes[nodeIndex].rightOrStart = start;
+		this->_packedBVHNodes[nodeIndex].leafCount = triangleCount;
 		return (nodeIndex);
 	}
 
@@ -514,8 +648,10 @@ std::size_t	Mesh::_buildPackedBVHNode(std::size_t start, std::size_t end)
 		);
 	}
 
-	this->_packedBVHNodes[nodeIndex].left = this->_buildPackedBVHNode(start, mid);
-	this->_packedBVHNodes[nodeIndex].right = this->_buildPackedBVHNode(mid, end);
+	this->_buildPackedBVHNode(start, mid);
+	const std::size_t rightChild = this->_buildPackedBVHNode(mid, end);
+	this->_packedBVHNodes[nodeIndex].rightOrStart = rightChild;
+	this->_packedBVHNodes[nodeIndex].leafCount = 0;
 
 	return (nodeIndex);
 }
@@ -586,9 +722,17 @@ bool	Mesh::hit(Ray& ray, HitRecord& hitRecord, double t_min, double t_max) const
 		return (false);
 	}
 
+	const RaySlab slab = makeRaySlab(ray);
+	if (slab.zeroDirection)
+	{
+		return (false);
+	}
+
+	const PackedBVHNode* const nodes = this->_packedBVHNodes.data();
+	const Triangle* const triangles = this->_bvhTriangles.data();
 	double rootNear = 0.0;
 
-	if (!boxHitDistance(this->_packedBVHNodes[0].boundingBox, ray, t_max, rootNear))
+	if (!boxHitDistance(nodes[0].boundingBox, slab, t_max, rootNear))
 	{
 		return (false);
 	}
@@ -608,15 +752,15 @@ bool	Mesh::hit(Ray& ray, HitRecord& hitRecord, double t_min, double t_max) const
 			continue;
 		}
 		const std::size_t nodeIndex = stackNode.index;
-		const PackedBVHNode& node = this->_packedBVHNodes[nodeIndex];
+		const PackedBVHNode& node = nodes[nodeIndex];
 
-		if (node.isLeaf)
+		if (node.leafCount != 0)
 		{
-			for (std::size_t i = node.start; i < node.start + node.count; i++)
+			const Triangle* const leafStart = triangles + node.rightOrStart;
+			const std::size_t leafCount = node.leafCount;
+			for (std::size_t i = 0; i < leafCount; i++)
 			{
-				const Triangle& triangle = this->_triangles[this->_triangleIndices[i]];
-
-				if (triangle.hit(ray, triangleHitRecord, t_min, closestHit))
+				if (leafStart[i].hit(ray, triangleHitRecord, t_min, closestHit))
 				{
 					hitRecord = triangleHitRecord;
 					closestHit = triangleHitRecord.t0;
@@ -626,33 +770,35 @@ bool	Mesh::hit(Ray& ray, HitRecord& hitRecord, double t_min, double t_max) const
 			continue;
 		}
 
-		const PackedBVHNode& leftNode = this->_packedBVHNodes[node.left];
-		const PackedBVHNode& rightNode = this->_packedBVHNodes[node.right];
+		const std::size_t leftIndex = nodeIndex + 1;
+		const std::size_t rightIndex = node.rightOrStart;
+		const PackedBVHNode& leftNode = nodes[leftIndex];
+		const PackedBVHNode& rightNode = nodes[rightIndex];
 		double leftNear = 0.0;
 		double rightNear = 0.0;
-		const bool hitLeft = boxHitDistance(leftNode.boundingBox, ray, closestHit, leftNear);
-		const bool hitRight = boxHitDistance(rightNode.boundingBox, ray, closestHit, rightNear);
+		const bool hitLeft = boxHitDistance(leftNode.boundingBox, slab, closestHit, leftNear);
+		const bool hitRight = boxHitDistance(rightNode.boundingBox, slab, closestHit, rightNear);
 
 		if (hitLeft && hitRight)
 		{
 			if (leftNear < rightNear)
 			{
-				stack[stackSize++] = {node.right, rightNear};
-				stack[stackSize++] = {node.left, leftNear};
+				stack[stackSize++] = {rightIndex, rightNear};
+				stack[stackSize++] = {leftIndex, leftNear};
 			}
 			else
 			{
-				stack[stackSize++] = {node.left, leftNear};
-				stack[stackSize++] = {node.right, rightNear};
+				stack[stackSize++] = {leftIndex, leftNear};
+				stack[stackSize++] = {rightIndex, rightNear};
 			}
 		}
 		else if (hitLeft)
 		{
-			stack[stackSize++] = {node.left, leftNear};
+			stack[stackSize++] = {leftIndex, leftNear};
 		}
 		else if (hitRight)
 		{
-			stack[stackSize++] = {node.right, rightNear};
+			stack[stackSize++] = {rightIndex, rightNear};
 		}
 	}
 
@@ -670,9 +816,17 @@ bool	Mesh::hitAny(Ray& ray, double t_min, double t_max) const
 		return (false);
 	}
 
+	const RaySlab slab = makeRaySlab(ray);
+	if (slab.zeroDirection)
+	{
+		return (false);
+	}
+
+	const PackedBVHNode* const nodes = this->_packedBVHNodes.data();
+	const Triangle* const triangles = this->_bvhTriangles.data();
 	double rootNear = 0.0;
 
-	if (!boxHitDistance(this->_packedBVHNodes[0].boundingBox, ray, t_max, rootNear))
+	if (!boxHitDistance(nodes[0].boundingBox, slab, t_max, rootNear))
 	{
 		return (false);
 	}
@@ -685,15 +839,15 @@ bool	Mesh::hitAny(Ray& ray, double t_min, double t_max) const
 	{
 		const TraversalNode stackNode = stack[--stackSize];
 		const std::size_t nodeIndex = stackNode.index;
-		const PackedBVHNode& node = this->_packedBVHNodes[nodeIndex];
+		const PackedBVHNode& node = nodes[nodeIndex];
 
-		if (node.isLeaf)
+		if (node.leafCount != 0)
 		{
-			for (std::size_t i = node.start; i < node.start + node.count; i++)
+			const Triangle* const leafStart = triangles + node.rightOrStart;
+			const std::size_t leafCount = node.leafCount;
+			for (std::size_t i = 0; i < leafCount; i++)
 			{
-				const Triangle& triangle = this->_triangles[this->_triangleIndices[i]];
-
-				if (triangle.hitAny(ray, t_min, t_max))
+				if (leafStart[i].hitAny(ray, t_min, t_max))
 				{
 					return (true);
 				}
@@ -701,33 +855,35 @@ bool	Mesh::hitAny(Ray& ray, double t_min, double t_max) const
 			continue;
 		}
 
-		const PackedBVHNode& leftNode = this->_packedBVHNodes[node.left];
-		const PackedBVHNode& rightNode = this->_packedBVHNodes[node.right];
+		const std::size_t leftIndex = nodeIndex + 1;
+		const std::size_t rightIndex = node.rightOrStart;
+		const PackedBVHNode& leftNode = nodes[leftIndex];
+		const PackedBVHNode& rightNode = nodes[rightIndex];
 		double leftNear = 0.0;
 		double rightNear = 0.0;
-		const bool hitLeft = boxHitDistance(leftNode.boundingBox, ray, t_max, leftNear);
-		const bool hitRight = boxHitDistance(rightNode.boundingBox, ray, t_max, rightNear);
+		const bool hitLeft = boxHitDistance(leftNode.boundingBox, slab, t_max, leftNear);
+		const bool hitRight = boxHitDistance(rightNode.boundingBox, slab, t_max, rightNear);
 
 		if (hitLeft && hitRight)
 		{
 			if (leftNear < rightNear)
 			{
-				stack[stackSize++] = {node.right, rightNear};
-				stack[stackSize++] = {node.left, leftNear};
+				stack[stackSize++] = {rightIndex, rightNear};
+				stack[stackSize++] = {leftIndex, leftNear};
 			}
 			else
 			{
-				stack[stackSize++] = {node.left, leftNear};
-				stack[stackSize++] = {node.right, rightNear};
+				stack[stackSize++] = {leftIndex, leftNear};
+				stack[stackSize++] = {rightIndex, rightNear};
 			}
 		}
 		else if (hitLeft)
 		{
-			stack[stackSize++] = {node.left, leftNear};
+			stack[stackSize++] = {leftIndex, leftNear};
 		}
 		else if (hitRight)
 		{
-			stack[stackSize++] = {node.right, rightNear};
+			stack[stackSize++] = {rightIndex, rightNear};
 		}
 	}
 
